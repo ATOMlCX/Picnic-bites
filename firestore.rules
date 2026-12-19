@@ -1,0 +1,360 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'jkmukesh1806@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['Breakfast', 'Snacks', 'Lunch', 'Desserts'];
+    }
+
+    function isVotingOpen() {
+      return exists(/databases/$(database)/documents/publicSettings/picnic) &&
+        get(/databases/$(database)/documents/publicSettings/picnic).data.votingStatus == 'open';
+    }
+
+    function isInitialMenuId(itemId) {
+      return itemId in [
+        'menu-chowmein-manchurian',
+        'menu-cheese-sandwich',
+        'menu-christmas-cake',
+        'menu-chips',
+        'menu-cold-drinks',
+        'menu-veg-biryani',
+        'menu-chole-bhature',
+        'menu-paneer-butter-masala',
+        'menu-mushroom-masala',
+        'menu-green-chutney',
+        'menu-gulab-jamun'
+      ];
+    }
+
+    function isValidVoteDelta(newLikes, oldLikes, newDislikes, oldDislikes) {
+      return newLikes is int && newDislikes is int &&
+        newLikes >= 0 && newDislikes >= 0 &&
+        (newLikes - oldLikes) >= -1 && (newLikes - oldLikes) <= 1 &&
+        (newDislikes - oldDislikes) >= -1 && (newDislikes - oldDislikes) <= 1 &&
+        ((newLikes != oldLikes) || (newDislikes != oldDislikes));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['foodName', 'category', 'description', 'imageUrl', 'illustrationKey', 'isActive', 'likeCount', 'dislikeCount', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['foodName', 'category', 'description', 'imageUrl', 'illustrationKey', 'isActive', 'likeCount', 'dislikeCount', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.foodName is string && data.foodName.size() >= 1 && data.foodName.size() <= 80 &&
+        isValidCategory(data.category) &&
+        data.description is string && data.description.size() <= 240 &&
+        data.imageUrl is string && data.imageUrl.size() <= 300 &&
+        data.illustrationKey is string && data.illustrationKey.size() <= 40 &&
+        data.isActive is bool &&
+        data.likeCount is int && data.likeCount >= 0 && data.likeCount <= 100000 &&
+        data.dislikeCount is int && data.dislikeCount >= 0 && data.dislikeCount <= 100000 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicRecommendation(data) {
+      return data.keys().hasAll(['foodGroupName', 'normalizedKey', 'category', 'totalServings', 'contributorCount', 'likeCount', 'dislikeCount', 'visibilityStatus', 'imageUrl', 'illustrationKey', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['foodGroupName', 'normalizedKey', 'category', 'totalServings', 'contributorCount', 'likeCount', 'dislikeCount', 'visibilityStatus', 'imageUrl', 'illustrationKey', 'createdAt', 'updatedAt']) &&
+        data.foodGroupName is string && data.foodGroupName.size() >= 1 && data.foodGroupName.size() <= 80 &&
+        data.normalizedKey is string && data.normalizedKey.size() >= 1 && data.normalizedKey.size() <= 80 &&
+        isValidCategory(data.category) &&
+        data.totalServings is int && data.totalServings >= 0 && data.totalServings <= 50000 &&
+        data.contributorCount is int && data.contributorCount >= 0 && data.contributorCount <= 5000 &&
+        data.likeCount is int && data.likeCount >= 0 && data.likeCount <= 100000 &&
+        data.dislikeCount is int && data.dislikeCount >= 0 && data.dislikeCount <= 100000 &&
+        data.visibilityStatus in ['visible', 'hidden'] &&
+        data.imageUrl is string && data.imageUrl.size() <= 300 &&
+        data.illustrationKey is string && data.illustrationKey.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContribution(data) {
+      return data.keys().hasAll(['studentName', 'parentName', 'originalFoodName', 'category', 'quantity', 'notes', 'foodGroupId', 'confirmationStatus', 'submissionTimestamp']) &&
+        data.keys().hasOnly(['studentName', 'parentName', 'originalFoodName', 'category', 'quantity', 'notes', 'foodGroupId', 'confirmationStatus', 'submissionTimestamp']) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+        data.parentName is string && data.parentName.size() <= 80 &&
+        data.originalFoodName is string && data.originalFoodName.size() >= 1 && data.originalFoodName.size() <= 80 &&
+        isValidCategory(data.category) &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 500 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.foodGroupId) &&
+        data.confirmationStatus in ['pending', 'confirmed'] &&
+        data.submissionTimestamp is timestamp;
+    }
+
+    function isValidVote(data, voteId) {
+      return data.keys().hasAll(['voterUid', 'targetId', 'targetType', 'voteType', 'updatedAt']) &&
+        data.keys().hasOnly(['voterUid', 'targetId', 'targetType', 'voteType', 'updatedAt']) &&
+        data.voterUid is string && data.voterUid.size() >= 4 && data.voterUid.size() <= 80 && data.voterUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 80 && data.targetId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.targetType in ['overall_menu', 'menu_item', 'recommendation'] &&
+        data.voteType in ['like', 'dislike'] &&
+        data.updatedAt == request.time &&
+        voteId == (data.targetId + '__' + data.voterUid) &&
+        (request.auth == null || isAdmin() || data.voterUid == request.auth.uid);
+    }
+
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll(['votingStatus', 'overallMenuLikes', 'overallMenuDislikes', 'seeded', 'updatedAt']) &&
+        data.keys().hasOnly(['votingStatus', 'overallMenuLikes', 'overallMenuDislikes', 'seeded', 'updatedAt']) &&
+        data.votingStatus in ['open', 'closed'] &&
+        data.overallMenuLikes is int && data.overallMenuLikes >= 0 && data.overallMenuLikes <= 100000 &&
+        data.overallMenuDislikes is int && data.overallMenuDislikes >= 0 && data.overallMenuDislikes <= 100000 &&
+        data.seeded is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrganiserSettings(data) {
+      return data.keys().hasAll(['expectedAttendance', 'votingStatus', 'picnicTitle', 'picnicDate', 'picnicLocation', 'updatedAt']) &&
+        data.keys().hasOnly(['expectedAttendance', 'votingStatus', 'picnicTitle', 'picnicDate', 'picnicLocation', 'updatedAt']) &&
+        data.expectedAttendance is int && data.expectedAttendance >= 1 && data.expectedAttendance <= 2000 &&
+        data.votingStatus in ['open', 'closed'] &&
+        data.picnicTitle is string && data.picnicTitle.size() >= 1 && data.picnicTitle.size() <= 100 &&
+        data.picnicDate is string && data.picnicDate.size() <= 40 &&
+        data.picnicLocation is string && data.picnicLocation.size() <= 120 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFinalMenuItem(data) {
+      return data.keys().hasAll(['sourceType', 'sourceId', 'foodGroupId', 'foodName', 'category', 'plannedQuantity', 'confirmationStatus', 'updatedAt']) &&
+        data.keys().hasOnly(['sourceType', 'sourceId', 'foodGroupId', 'foodName', 'category', 'plannedQuantity', 'confirmationStatus', 'updatedAt']) &&
+        data.sourceType in ['decided_menu', 'recommendation'] &&
+        isValidId(data.sourceId) &&
+        isValidId(data.foodGroupId) &&
+        data.foodName is string && data.foodName.size() >= 1 && data.foodName.size() <= 80 &&
+        isValidCategory(data.category) &&
+        data.plannedQuantity is int && data.plannedQuantity >= 0 && data.plannedQuantity <= 2000 &&
+        data.confirmationStatus in ['planned', 'confirmed'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEssentialArrangement(data) {
+      return data.keys().hasAll(['itemName', 'isCompleted', 'notes', 'sortOrder', 'updatedAt']) &&
+        data.keys().hasOnly(['itemName', 'isCompleted', 'notes', 'sortOrder', 'updatedAt']) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+        data.isCompleted is bool &&
+        data.notes is string && data.notes.size() <= 200 &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 500 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.role == 'organiser' &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Decided Menu Items
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId) && (isAdmin() || existing().isActive == true);
+      allow list: if isAdmin() || existing().isActive == true;
+
+      allow create: if isValidId(itemId) && isValidMenuItem(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isInitialMenuId(itemId) &&
+            !exists(/databases/$(database)/documents/publicSettings/picnic) &&
+            incoming().likeCount == 0 &&
+            incoming().dislikeCount == 0 &&
+            incoming().isActive == true
+          )
+        );
+
+      allow update: if isValidId(itemId) && isValidMenuItem(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().isActive == true &&
+            isVotingOpen() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'dislikeCount', 'updatedAt']) &&
+            isValidVoteDelta(incoming().likeCount, existing().likeCount, incoming().dislikeCount, existing().dislikeCount)
+          )
+        );
+
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // 2. Public Community Recommendations (Zero PII)
+    match /publicRecommendations/{recId} {
+      allow get: if isValidId(recId) && (isAdmin() || existing().visibilityStatus == 'visible');
+      allow list: if isAdmin() || existing().visibilityStatus == 'visible';
+
+      allow create: if isValidId(recId) && isValidPublicRecommendation(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().visibilityStatus == 'visible' &&
+            incoming().likeCount == 0 &&
+            incoming().dislikeCount == 0 &&
+            incoming().contributorCount == 1 &&
+            incoming().totalServings >= 1 && incoming().totalServings <= 500
+          )
+        );
+
+      allow update: if isValidId(recId) && isValidPublicRecommendation(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().visibilityStatus == 'visible' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalServings', 'contributorCount', 'updatedAt']) &&
+            incoming().contributorCount == existing().contributorCount + 1 &&
+            incoming().totalServings > existing().totalServings &&
+            incoming().totalServings <= existing().totalServings + 500
+          ) || (
+            existing().visibilityStatus == 'visible' &&
+            isVotingOpen() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'dislikeCount', 'updatedAt']) &&
+            isValidVoteDelta(incoming().likeCount, existing().likeCount, incoming().dislikeCount, existing().dislikeCount)
+          )
+        );
+
+      allow delete: if isValidId(recId) && isAdmin();
+    }
+
+    // 3. Private Contributions (Strictly Organiser-Only Reads & Mutations)
+    match /privateContributions/{contributionId} {
+      allow get: if isValidId(contributionId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(contributionId) &&
+        isValidPrivateContribution(incoming()) &&
+        incoming().submissionTimestamp == request.time &&
+        (isAdmin() || incoming().confirmationStatus == 'pending') &&
+        existsAfter(/databases/$(database)/documents/publicRecommendations/$(incoming().foodGroupId));
+
+      allow update: if isValidId(contributionId) && isAdmin() &&
+        isValidPrivateContribution(incoming()) &&
+        incoming().submissionTimestamp == existing().submissionTimestamp;
+
+      allow delete: if isValidId(contributionId) && isAdmin();
+    }
+
+    // 4. Votes (Deterministic ID prevents duplicate voting; no public list)
+    match /votes/{voteId} {
+      allow get: if isValidId(voteId);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(voteId) &&
+        isValidVote(incoming(), voteId) &&
+        isVotingOpen();
+
+      allow update: if isValidId(voteId) &&
+        isValidVote(incoming(), voteId) &&
+        isVotingOpen() &&
+        incoming().voterUid == existing().voterUid &&
+        incoming().targetId == existing().targetId &&
+        incoming().targetType == existing().targetType &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['voteType', 'updatedAt']);
+
+      allow delete: if isValidId(voteId) && (isAdmin() || isVotingOpen());
+    }
+
+    // 5. Public Settings (Voting Status + Overall Menu Counts)
+    match /publicSettings/{settingId} {
+      allow get: if settingId == 'picnic';
+      allow list: if isAdmin();
+
+      allow create: if settingId == 'picnic' &&
+        isValidPublicSettings(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            !exists(/databases/$(database)/documents/publicSettings/picnic) &&
+            incoming().votingStatus == 'open' &&
+            incoming().overallMenuLikes == 0 &&
+            incoming().overallMenuDislikes == 0 &&
+            incoming().seeded == true
+          )
+        );
+
+      allow update: if settingId == 'picnic' &&
+        isValidPublicSettings(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().votingStatus == 'open' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['overallMenuLikes', 'overallMenuDislikes', 'updatedAt']) &&
+            isValidVoteDelta(incoming().overallMenuLikes, existing().overallMenuLikes, incoming().overallMenuDislikes, existing().overallMenuDislikes)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 6. Organiser Settings (Strictly Private)
+    match /organiserSettings/{settingId} {
+      allow get: if settingId == 'picnic' && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if settingId == 'picnic' && isAdmin() &&
+        isValidOrganiserSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 7. Final Menu Planner (Strictly Organiser-Only)
+    match /finalMenu/{itemId} {
+      allow get: if isValidId(itemId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(itemId) && isAdmin() &&
+        isValidFinalMenuItem(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // 8. Essential Arrangements Checklist (Strictly Organiser-Only)
+    match /essentialArrangements/{itemId} {
+      allow get: if isValidId(itemId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(itemId) && isAdmin() &&
+        isValidEssentialArrangement(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // 9. Organiser Role Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 10. Startup Connection Probe
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+  }
+}

@@ -1,0 +1,178 @@
+{
+  "entities": {
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "A decided menu dish displayed publicly for viewing and voting.",
+      "type": "object",
+      "properties": {
+        "foodName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Breakfast", "Snacks", "Lunch", "Desserts"] },
+        "description": { "type": "string", "maxLength": 240 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "illustrationKey": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "likeCount": { "type": "integer" },
+        "dislikeCount": { "type": "integer" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["foodName", "category", "isActive", "likeCount", "dislikeCount", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "PublicRecommendation": {
+      "title": "PublicRecommendation",
+      "description": "Publicly visible aggregated food recommendation group containing zero contributor PII.",
+      "type": "object",
+      "properties": {
+        "foodGroupName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "normalizedKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Breakfast", "Snacks", "Lunch", "Desserts"] },
+        "totalServings": { "type": "integer" },
+        "contributorCount": { "type": "integer" },
+        "likeCount": { "type": "integer" },
+        "dislikeCount": { "type": "integer" },
+        "visibilityStatus": { "type": "string", "enum": ["visible", "hidden"] },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "illustrationKey": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["foodGroupName", "normalizedKey", "category", "totalServings", "contributorCount", "likeCount", "dislikeCount", "visibilityStatus", "createdAt", "updatedAt"]
+    },
+    "PrivateContribution": {
+      "title": "PrivateContribution",
+      "description": "Organiser-only private contribution record preserving student and parent identities.",
+      "type": "object",
+      "properties": {
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "parentName": { "type": "string", "maxLength": 80 },
+        "originalFoodName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Breakfast", "Snacks", "Lunch", "Desserts"] },
+        "quantity": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "foodGroupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "confirmationStatus": { "type": "string", "enum": ["pending", "confirmed"] },
+        "submissionTimestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentName", "parentName", "originalFoodName", "category", "quantity", "notes", "foodGroupId", "confirmationStatus", "submissionTimestamp"]
+    },
+    "Vote": {
+      "title": "Vote",
+      "description": "Deterministic single active vote per voter per target (overall menu, dish, or recommendation).",
+      "type": "object",
+      "properties": {
+        "voterUid": { "type": "string", "minLength": 4, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["overall_menu", "menu_item", "recommendation"] },
+        "voteType": { "type": "string", "enum": ["like", "dislike"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voterUid", "targetId", "targetType", "voteType", "updatedAt"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Public voting status and overall menu aggregate counts.",
+      "type": "object",
+      "properties": {
+        "votingStatus": { "type": "string", "enum": ["open", "closed"] },
+        "overallMenuLikes": { "type": "integer" },
+        "overallMenuDislikes": { "type": "integer" },
+        "seeded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["votingStatus", "overallMenuLikes", "overallMenuDislikes", "seeded", "updatedAt"]
+    },
+    "OrganiserSettings": {
+      "title": "OrganiserSettings",
+      "description": "Organiser-only picnic configuration and expected attendance settings.",
+      "type": "object",
+      "properties": {
+        "expectedAttendance": { "type": "integer" },
+        "votingStatus": { "type": "string", "enum": ["open", "closed"] },
+        "picnicTitle": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "picnicDate": { "type": "string", "maxLength": 40 },
+        "picnicLocation": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["expectedAttendance", "votingStatus", "picnicTitle", "picnicDate", "picnicLocation", "updatedAt"]
+    },
+    "FinalMenuItem": {
+      "title": "FinalMenuItem",
+      "description": "Organiser-curated final picnic menu entry with planned servings and confirmation state.",
+      "type": "object",
+      "properties": {
+        "sourceType": { "type": "string", "enum": ["decided_menu", "recommendation"] },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "foodGroupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "foodName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Breakfast", "Snacks", "Lunch", "Desserts"] },
+        "plannedQuantity": { "type": "integer" },
+        "confirmationStatus": { "type": "string", "enum": ["planned", "confirmed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceType", "sourceId", "foodGroupId", "foodName", "category", "plannedQuantity", "confirmationStatus", "updatedAt"]
+    },
+    "EssentialArrangement": {
+      "title": "EssentialArrangement",
+      "description": "Organiser-only checklist item for non-food essentials like drinking water, plates, cups, and bags.",
+      "type": "object",
+      "properties": {
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isCompleted": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 200 },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemName", "isCompleted", "notes", "sortOrder", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registered organiser UID authorised for administrative access.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["organiser"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Decided picnic menu items readable by everyone when active; writable by organisers or via bounded vote counter updates."
+    },
+    "/publicRecommendations/{recId}": {
+      "schema": { "$ref": "#/entities/PublicRecommendation" },
+      "description": "Aggregated public community food ideas without contributor PII."
+    },
+    "/privateContributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/PrivateContribution" },
+      "description": "Private student and parent contribution records readable and manageable strictly by authenticated organisers."
+    },
+    "/votes/{voteId}": {
+      "schema": { "$ref": "#/entities/Vote" },
+      "description": "Deterministic single-vote records keyed by targetId__voterUid to prevent duplicate voting."
+    },
+    "/publicSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Public voting status and overall menu aggregate likes/dislikes."
+    },
+    "/organiserSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/OrganiserSettings" },
+      "description": "Private organiser picnic settings including expected attendance."
+    },
+    "/finalMenu/{itemId}": {
+      "schema": { "$ref": "#/entities/FinalMenuItem" },
+      "description": "Organiser-only final menu planner items."
+    },
+    "/essentialArrangements/{itemId}": {
+      "schema": { "$ref": "#/entities/EssentialArrangement" },
+      "description": "Organiser-only essential non-food picnic checklist including drinking water."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Organiser role registry."
+    }
+  }
+}

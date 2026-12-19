@@ -1,0 +1,6 @@
+{
+  "name": "PicnicBites",
+  "description": "Collaborative picnic planning platform for viewing the decided menu, voting on dishes, suggesting community food ideas, and managing picnic arrangements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

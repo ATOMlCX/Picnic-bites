@@ -45,6 +45,11 @@ import {
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), '.picnicbites-data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const SUPABASE_URL = process.env.SUPABASE_URL?.replace(/\/$/, '');
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SUPABASE_STORE_ENDPOINT = SUPABASE_URL
+  ? `${SUPABASE_URL}/rest/v1/picnic_bites_store`
+  : null;
 
 // Temporary organiser credentials requested by owner (overridden immediately if
 // ORGANISER_USERNAME / ORGANISER_PASSWORD are set in server environment).
@@ -223,13 +228,12 @@ function createDefaultStore(): PicnicStore {
   };
 }
 
-function loadStore(): PicnicStore {
+async function readLocalStore(): Promise<PicnicStore> {
   try {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PicnicStore>;
       const fallback = createDefaultStore();
-      // Ensure preloaded decided menu items always carry their latest real image URLs if blank
       const defaultImageById = new Map(INITIAL_DECIDED_MENU.map((m) => [m.id, m.imageUrl]));
       const loadedMenu = Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0
         ? parsed.menuItems.map((m) => ({
@@ -237,15 +241,10 @@ function loadStore(): PicnicStore {
             imageUrl: m.imageUrl || defaultImageById.get(m.id) || '',
           }))
         : fallback.menuItems;
-
       return {
         menuItems: loadedMenu,
-        publicRecommendations: Array.isArray(parsed.publicRecommendations)
-          ? parsed.publicRecommendations
-          : [],
-        privateContributions: Array.isArray(parsed.privateContributions)
-          ? parsed.privateContributions
-          : [],
+        publicRecommendations: Array.isArray(parsed.publicRecommendations) ? parsed.publicRecommendations : [],
+        privateContributions: Array.isArray(parsed.privateContributions) ? parsed.privateContributions : [],
         votes: parsed.votes && typeof parsed.votes === 'object' ? parsed.votes : {},
         publicSettings: parsed.publicSettings ?? fallback.publicSettings,
         organiserSettings: parsed.organiserSettings ?? fallback.organiserSettings,
@@ -257,25 +256,62 @@ function loadStore(): PicnicStore {
       };
     }
   } catch (err) {
-    console.error('Could not load saved PicnicBites store, initializing defaults:', err);
+    console.error('Could not load saved local PicnicBites store:', err);
   }
-  const fresh = createDefaultStore();
-  saveStore(fresh);
-  return fresh;
+  return createDefaultStore();
 }
 
-function saveStore(state: PicnicStore): void {
+function writeLocalStore(state: PicnicStore): void {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const tempFile = `${DATA_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(state, null, 2), 'utf8');
     fs.renameSync(tempFile, DATA_FILE);
   } catch (err) {
-    console.error('Warning: could not persist PicnicBites store to disk:', err);
+    console.error('Warning: could not persist local PicnicBites rollback snapshot:', err);
   }
 }
 
-const store: PicnicStore = loadStore();
+function supabaseHeaders(): Record<string, string> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured');
+  return {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+    'Content-Type': 'application/json',
+  };
+}
+
+async function loadStore(): Promise<PicnicStore> {
+  const local = await readLocalStore();
+  if (!SUPABASE_STORE_ENDPOINT || !SUPABASE_SERVICE_ROLE_KEY) {
+    console.warn('Supabase is not configured; using local store.');
+    return local;
+  }
+  const response = await fetch(`${SUPABASE_STORE_ENDPOINT}?select=data&id=eq.live&limit=1`, {
+    headers: supabaseHeaders(),
+  });
+  if (!response.ok) throw new Error(`Supabase store read failed (${response.status})`);
+  const rows = (await response.json()) as { data?: PicnicStore }[];
+  if (rows[0]?.data) {
+    writeLocalStore(rows[0].data);
+    return rows[0].data;
+  }
+  await saveStore(local);
+  return local;
+}
+
+async function saveStore(state: PicnicStore): Promise<void> {
+  writeLocalStore(state);
+  if (!SUPABASE_STORE_ENDPOINT || !SUPABASE_SERVICE_ROLE_KEY) return;
+  const response = await fetch(SUPABASE_STORE_ENDPOINT, {
+    method: 'POST',
+    headers: { ...supabaseHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify({ id: 'live', data: state, updated_at: new Date().toISOString() }),
+  });
+  if (!response.ok) throw new Error(`Supabase store write failed (${response.status})`);
+}
+
+let store: PicnicStore = createDefaultStore();
 
 function recalculateGroupTotals(groupId: string): void {
   const matching = store.privateContributions.filter((c) => c.foodGroupId === groupId);
@@ -329,7 +365,7 @@ app.get('/api/public/state', (req, res) => {
   });
 });
 
-app.post('/api/public/vote', (req, res) => {
+app.post('/api/public/vote', async (req, res) => {
   if (store.publicSettings.votingStatus === 'closed') {
     res.status(403).json({ error: 'Voting is currently closed by the picnic organisers.' });
     return;
@@ -442,12 +478,12 @@ app.post('/api/public/vote', (req, res) => {
   }
 
   applyUpdate(likes, dislikes);
-  saveStore(store);
+  await saveStore(store);
 
   res.json({ activeVote, likes, dislikes });
 });
 
-app.post('/api/public/recommendations', (req, res) => {
+app.post('/api/public/recommendations', async (req, res) => {
   const studentName = sanitizeString(req.body?.studentName, VALIDATION_LIMITS.maxNameLength);
   const parentName = sanitizeString(req.body?.parentName, VALIDATION_LIMITS.maxNameLength);
   const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
@@ -566,7 +602,7 @@ app.post('/api/public/recommendations', (req, res) => {
     }
   }
 
-  saveStore(store);
+  await saveStore(store);
 
   res.status(201).json({
     submittedCount: validatedItems.length,
@@ -577,7 +613,7 @@ app.post('/api/public/recommendations', (req, res) => {
 
 // --- ORGANISER AUTH ROUTES ---
 
-app.post('/api/organiser/login', (req, res) => {
+app.post('/api/organiser/login', async (req, res) => {
   const ip = req.ip || 'unknown';
   const now = Date.now();
   const tracker = failedLoginTracker.get(ip);
@@ -615,7 +651,7 @@ app.post('/api/organiser/login', (req, res) => {
   });
 });
 
-app.post('/api/organiser/logout', (req, res) => {
+app.post('/api/organiser/logout', async (req, res) => {
   const token = extractBearerToken(req);
   if (token) {
     sessions.delete(token);
@@ -644,7 +680,7 @@ app.get('/api/organiser/dashboard', requireOrganiserAuth, (_req, res) => {
   });
 });
 
-app.post('/api/organiser/menu', requireOrganiserAuth, (req, res) => {
+app.post('/api/organiser/menu', requireOrganiserAuth, async (req, res) => {
   const foodName = sanitizeString(req.body?.foodName, VALIDATION_LIMITS.maxNameLength);
   const category = req.body?.category;
   const description = sanitizeString(req.body?.description ?? '', VALIDATION_LIMITS.maxDescriptionLength);
@@ -680,11 +716,11 @@ app.post('/api/organiser/menu', requireOrganiserAuth, (req, res) => {
   };
 
   store.menuItems.push(created);
-  saveStore(store);
+  await saveStore(store);
   res.status(201).json({ id, item: created });
 });
 
-app.patch('/api/organiser/menu/:id', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/menu/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid menu item ID.' });
@@ -728,11 +764,11 @@ app.patch('/api/organiser/menu/:id', requireOrganiserAuth, (req, res) => {
   }
 
   store.menuItems[idx] = updated;
-  saveStore(store);
+  await saveStore(store);
   res.json({ item: updated });
 });
 
-app.delete('/api/organiser/menu/:id', requireOrganiserAuth, (req, res) => {
+app.delete('/api/organiser/menu/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid menu item ID.' });
@@ -744,11 +780,11 @@ app.delete('/api/organiser/menu/:id', requireOrganiserAuth, (req, res) => {
     res.status(404).json({ error: 'Menu item not found.' });
     return;
   }
-  saveStore(store);
+  await saveStore(store);
   res.json({ ok: true });
 });
 
-app.patch('/api/organiser/voting-status', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/voting-status', requireOrganiserAuth, async (req, res) => {
   const status = req.body?.status as VotingStatus;
   if (status !== 'open' && status !== 'closed') {
     res.status(400).json({ error: 'Voting status must be open or closed.' });
@@ -757,11 +793,11 @@ app.patch('/api/organiser/voting-status', requireOrganiserAuth, (req, res) => {
   const now = new Date().toISOString();
   store.publicSettings = { ...store.publicSettings, votingStatus: status, updatedAt: now };
   store.organiserSettings = { ...store.organiserSettings, votingStatus: status, updatedAt: now };
-  saveStore(store);
+  await saveStore(store);
   res.json({ votingStatus: status });
 });
 
-app.patch('/api/organiser/settings', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/settings', requireOrganiserAuth, async (req, res) => {
   const now = new Date().toISOString();
   const next: OrganiserSettings = { ...store.organiserSettings, updatedAt: now };
 
@@ -792,11 +828,11 @@ app.patch('/api/organiser/settings', requireOrganiserAuth, (req, res) => {
   }
 
   store.organiserSettings = next;
-  saveStore(store);
+  await saveStore(store);
   res.json({ organiserSettings: next });
 });
 
-app.patch('/api/organiser/contributions/:id', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/contributions/:id', requireOrganiserAuth, async (req, res) => {
   const contribId = req.params.id;
   if (!isValidId(contribId)) {
     res.status(400).json({ error: 'Invalid contribution ID.' });
@@ -847,11 +883,11 @@ app.patch('/api/organiser/contributions/:id', requireOrganiserAuth, (req, res) =
   if (updated.foodGroupId !== oldGroupId) {
     recalculateGroupTotals(updated.foodGroupId);
   }
-  saveStore(store);
+  await saveStore(store);
   res.json({ contribution: updated });
 });
 
-app.delete('/api/organiser/contributions/:id', requireOrganiserAuth, (req, res) => {
+app.delete('/api/organiser/contributions/:id', requireOrganiserAuth, async (req, res) => {
   const contribId = req.params.id;
   if (!isValidId(contribId)) {
     res.status(400).json({ error: 'Invalid contribution ID.' });
@@ -873,11 +909,11 @@ app.delete('/api/organiser/contributions/:id', requireOrganiserAuth, (req, res) 
     recalculateGroupTotals(groupId);
   }
 
-  saveStore(store);
+  await saveStore(store);
   res.json({ ok: true });
 });
 
-app.post('/api/organiser/contributions/:id/separate', requireOrganiserAuth, (req, res) => {
+app.post('/api/organiser/contributions/:id/separate', requireOrganiserAuth, async (req, res) => {
   const contribId = req.params.id;
   if (!isValidId(contribId)) {
     res.status(400).json({ error: 'Invalid contribution ID.' });
@@ -915,11 +951,11 @@ app.post('/api/organiser/contributions/:id/separate', requireOrganiserAuth, (req
 
   store.privateContributions[idx] = { ...contrib, foodGroupId: newGroupId };
   recalculateGroupTotals(oldGroupId);
-  saveStore(store);
+  await saveStore(store);
   res.status(201).json({ newGroupId });
 });
 
-app.patch('/api/organiser/recommendations/:id', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/recommendations/:id', requireOrganiserAuth, async (req, res) => {
   const recId = req.params.id;
   if (!isValidId(recId)) {
     res.status(400).json({ error: 'Invalid recommendation ID.' });
@@ -955,11 +991,11 @@ app.patch('/api/organiser/recommendations/:id', requireOrganiserAuth, (req, res)
   }
 
   store.publicRecommendations[idx] = updated;
-  saveStore(store);
+  await saveStore(store);
   res.json({ recommendation: updated });
 });
 
-app.post('/api/organiser/recommendations/merge', requireOrganiserAuth, (req, res) => {
+app.post('/api/organiser/recommendations/merge', requireOrganiserAuth, async (req, res) => {
   const primaryId = sanitizeString(req.body?.primaryId, 128);
   const secondaryId = sanitizeString(req.body?.secondaryId, 128);
 
@@ -992,11 +1028,11 @@ app.post('/api/organiser/recommendations/merge', requireOrganiserAuth, (req, res
   };
 
   store.publicRecommendations = store.publicRecommendations.filter((r) => r.id !== secondaryId);
-  saveStore(store);
+  await saveStore(store);
   res.json({ ok: true });
 });
 
-app.put('/api/organiser/final-menu/:id', requireOrganiserAuth, (req, res) => {
+app.put('/api/organiser/final-menu/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid final menu item ID.' });
@@ -1040,22 +1076,22 @@ app.put('/api/organiser/final-menu/:id', requireOrganiserAuth, (req, res) => {
   if (idx === -1) store.finalMenu.push(record);
   else store.finalMenu[idx] = record;
 
-  saveStore(store);
+  await saveStore(store);
   res.json({ id: itemId, item: record });
 });
 
-app.delete('/api/organiser/final-menu/:id', requireOrganiserAuth, (req, res) => {
+app.delete('/api/organiser/final-menu/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid final menu item ID.' });
     return;
   }
   store.finalMenu = store.finalMenu.filter((f) => f.id !== itemId);
-  saveStore(store);
+  await saveStore(store);
   res.json({ ok: true });
 });
 
-app.post('/api/organiser/arrangements', requireOrganiserAuth, (req, res) => {
+app.post('/api/organiser/arrangements', requireOrganiserAuth, async (req, res) => {
   const itemName = sanitizeString(req.body?.itemName, VALIDATION_LIMITS.maxNameLength);
   const notes = sanitizeString(req.body?.notes ?? '', 200);
   const sortOrder = Number.isFinite(Number(req.body?.sortOrder))
@@ -1077,11 +1113,11 @@ app.post('/api/organiser/arrangements', requireOrganiserAuth, (req, res) => {
     updatedAt: new Date().toISOString(),
   };
   store.essentialArrangements.push(created);
-  saveStore(store);
+  await saveStore(store);
   res.status(201).json({ id, item: created });
 });
 
-app.patch('/api/organiser/arrangements/:id', requireOrganiserAuth, (req, res) => {
+app.patch('/api/organiser/arrangements/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid arrangement ID.' });
@@ -1101,18 +1137,18 @@ app.patch('/api/organiser/arrangements/:id', requireOrganiserAuth, (req, res) =>
     isCompleted: req.body.isCompleted,
     updatedAt: new Date().toISOString(),
   };
-  saveStore(store);
+  await saveStore(store);
   res.json({ item: store.essentialArrangements[idx] });
 });
 
-app.delete('/api/organiser/arrangements/:id', requireOrganiserAuth, (req, res) => {
+app.delete('/api/organiser/arrangements/:id', requireOrganiserAuth, async (req, res) => {
   const itemId = req.params.id;
   if (!isValidId(itemId)) {
     res.status(400).json({ error: 'Invalid arrangement ID.' });
     return;
   }
   store.essentialArrangements = store.essentialArrangements.filter((a) => a.id !== itemId);
-  saveStore(store);
+  await saveStore(store);
   res.json({ ok: true });
 });
 
@@ -1141,4 +1177,9 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+async function bootstrap(): Promise<void> {
+  store = await loadStore();
+  await startServer();
+}
+
+void bootstrap();

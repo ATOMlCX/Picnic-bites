@@ -64,6 +64,8 @@ const sessions = new Map<string, { username: string; expiresAt: number }>();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 25;
 const failedLoginTracker = new Map<string, { count: number; resetAt: number }>();
+const REQUEST_TIMEOUT_MS = 15_000;
+const startedAt = new Date().toISOString();
 
 function timingSafeCompareStrings(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
@@ -119,6 +121,21 @@ function requireOrganiserAuth(req: Request, res: Response, next: NextFunction): 
   }
   (req as Request & { organiserUsername?: string }).organiserUsername = session.username;
   next();
+}
+
+function logRequest(req: Request, res: Response, durationMs: number): void {
+  const entry = {
+    event: 'http_request',
+    method: req.method,
+    path: req.path,
+    status: res.statusCode,
+    durationMs,
+    requestId: res.getHeader('X-Request-Id'),
+  };
+  const output = JSON.stringify(entry);
+  if (res.statusCode >= 500) console.error(output);
+  else if (res.statusCode >= 400) console.warn(output);
+  else console.info(output);
 }
 
 // ============================================================================
@@ -334,16 +351,36 @@ function recalculateGroupTotals(groupId: string): void {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  const requestId = crypto.randomUUID();
+  const started = Date.now();
+  res.setHeader('X-Request-Id', requestId);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setTimeout(REQUEST_TIMEOUT_MS);
+  res.on('finish', () => logRequest(req, res, Date.now() - started));
+  next();
+});
 app.use(express.json({ limit: '100kb' }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    service: 'picnic-bites',
+    storage: SUPABASE_STORE_ENDPOINT && SUPABASE_SERVICE_ROLE_KEY ? 'supabase' : 'local-fallback',
+    startedAt,
+    uptimeSeconds: Math.floor(process.uptime()),
+  });
 });
 
 // --- PUBLIC ROUTES (Zero Private PII) ---
 
 app.get('/api/public/state', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const voterUid = sanitizeString(req.query.voterUid, 80);
   const userVotes: Record<string, VoteType> = {};
 
@@ -669,6 +706,7 @@ app.get('/api/organiser/session', requireOrganiserAuth, (req, res) => {
 // --- ORGANISER PROTECTED ROUTES ---
 
 app.get('/api/organiser/dashboard', requireOrganiserAuth, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     menuItems: store.menuItems,
     recommendations: store.publicRecommendations,
@@ -1173,7 +1211,13 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PicnicBites server running on http://0.0.0.0:${PORT}`);
+    console.info(JSON.stringify({
+      event: 'server_started',
+      service: 'picnic-bites',
+      host: '0.0.0.0',
+      port: PORT,
+      storage: SUPABASE_STORE_ENDPOINT && SUPABASE_SERVICE_ROLE_KEY ? 'supabase' : 'local-fallback',
+    }));
   });
 }
 
@@ -1181,5 +1225,15 @@ async function bootstrap(): Promise<void> {
   store = await loadStore();
   await startServer();
 }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, tracker] of failedLoginTracker) {
+    if (now >= tracker.resetAt) failedLoginTracker.delete(ip);
+  }
+  for (const [token, session] of sessions) {
+    if (now >= session.expiresAt) sessions.delete(token);
+  }
+}, LOGIN_WINDOW_MS).unref();
 
 void bootstrap();
